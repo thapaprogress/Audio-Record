@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { Download, MicOff, Pause, Play, RotateCcw, Sparkles, VolumeX } from 'lucide-react';
 import { bufferToFloat32 } from '../audio/wavEncoder';
+import { encodeWavBlob, processVoiceEffect, VoiceEffectMode } from '../audio/voiceStudio';
 import { RecordedClip } from '../types/studio';
 
 interface ClipWaveformPlayerProps {
@@ -21,6 +22,9 @@ export const ClipWaveformPlayer: React.FC<ClipWaveformPlayerProps> = ({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
+  const [fxMode, setFxMode] = useState<VoiceEffectMode>('original');
+  const [isProcessing, setIsProcessing] = useState(false);
+  const processedSamplesRef = useRef<Float32Array | null>(null);
   const startTimeRef = useRef<number>(0);
   const offsetSecRef = useRef<number>(0);
 
@@ -45,6 +49,8 @@ export const ClipWaveformPlayer: React.FC<ClipWaveformPlayerProps> = ({
 
   useEffect(() => {
     stopPlayback(true);
+    setFxMode('original');
+    processedSamplesRef.current = null;
     return () => {
       stopPlayback(true);
       if (audioCtxRef.current) {
@@ -53,6 +59,33 @@ export const ClipWaveformPlayer: React.FC<ClipWaveformPlayerProps> = ({
       }
     };
   }, [clip.id, clip.updatedAt]);
+
+  const applyFx = async (mode: VoiceEffectMode) => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    try {
+      const raw = bufferToFloat32(clip.processedPcm);
+      const out = await processVoiceEffect(raw, clip.sampleRate, mode);
+      processedSamplesRef.current = mode === 'original' ? null : out;
+      setFxMode(mode);
+      if (isPlaying) {
+        void startFromOffset(playheadSec);
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleDownloadWav = () => {
+    const samples = processedSamplesRef.current ?? bufferToFloat32(clip.processedPcm);
+    const blob = encodeWavBlob(samples, clip.sampleRate);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${clip.id}_${fxMode}.wav`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const startFromOffset = async (startOffset: number) => {
     stopPlayback(false);
@@ -70,7 +103,7 @@ export const ClipWaveformPlayer: React.FC<ClipWaveformPlayerProps> = ({
       await ctx.resume();
     }
 
-    const samples = bufferToFloat32(clip.processedPcm);
+    const samples = processedSamplesRef.current ?? bufferToFloat32(clip.processedPcm);
     if (samples.length === 0) return;
 
     const audioBuffer = ctx.createBuffer(1, samples.length, clip.sampleRate);
@@ -199,36 +232,103 @@ export const ClipWaveformPlayer: React.FC<ClipWaveformPlayerProps> = ({
   };
 
   return (
-    <div className="flex items-center gap-3 w-full">
-      <button
-        type="button"
-        onClick={togglePlay}
-        aria-label={isPlaying ? 'Pause clip preview' : 'Play clip preview'}
-        className={`inline-flex items-center justify-center rounded-lg bg-[#161B22] hover:bg-[#1E2530] border border-white/10 text-slate-100 transition-colors shrink-0 cursor-pointer ${
-          compact ? 'w-8 h-8' : 'w-10 h-10'
-        }`}
-      >
-        {isPlaying ? (
-          <Pause className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
-        ) : (
-          <Play className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} ml-0.5`} />
-        )}
-      </button>
-
-      <div className="flex-1 min-w-0">
-        <canvas
-          ref={canvasRef}
-          onClick={handleCanvasClick}
-          className={`w-full block cursor-pointer rounded ${
-            compact ? 'h-8' : 'h-12'
+    <div className="flex flex-col gap-2 w-full">
+      <div className="flex items-center gap-3 w-full">
+        <button
+          type="button"
+          onClick={togglePlay}
+          aria-label={isPlaying ? 'Pause clip preview' : 'Play clip preview'}
+          className={`inline-flex items-center justify-center rounded-lg bg-[#161B22] hover:bg-[#1E2530] border border-white/10 text-slate-100 transition-colors shrink-0 cursor-pointer ${
+            compact ? 'w-8 h-8' : 'w-10 h-10'
           }`}
-          title="Click anywhere on waveform to seek"
-        />
+        >
+          {isPlaying ? (
+            <Pause className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+          ) : (
+            <Play className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} ml-0.5`} />
+          )}
+        </button>
+
+        <div className="flex-1 min-w-0">
+          <canvas
+            ref={canvasRef}
+            onClick={handleCanvasClick}
+            className={`w-full block cursor-pointer rounded ${
+              compact ? 'h-8' : 'h-12'
+            }`}
+            title="Click anywhere on waveform to seek"
+          />
+        </div>
+
+        <span className="font-mono tabular-nums text-xs text-slate-400 whitespace-nowrap shrink-0">
+          {playheadSec.toFixed(1)}s / {clip.durationSec.toFixed(1)}s
+        </span>
       </div>
 
-      <span className="font-mono tabular-nums text-xs text-slate-400 whitespace-nowrap shrink-0">
-        {playheadSec.toFixed(1)}s / {clip.durationSec.toFixed(1)}s
-      </span>
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <button
+          type="button"
+          disabled={isProcessing}
+          onClick={() => void applyFx('enhance')}
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+            fxMode === 'enhance'
+              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+              : 'bg-[#161B22] border-white/10 text-slate-300 hover:bg-[#1E2530]'
+          }`}
+        >
+          <Sparkles className="w-3 h-3" />
+          Enhance Voice
+        </button>
+
+        <button
+          type="button"
+          disabled={isProcessing}
+          onClick={() => void applyFx('remove-vocal')}
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+            fxMode === 'remove-vocal'
+              ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+              : 'bg-[#161B22] border-white/10 text-slate-300 hover:bg-[#1E2530]'
+          }`}
+        >
+          <MicOff className="w-3 h-3" />
+          Remove Vocal
+        </button>
+
+        <button
+          type="button"
+          disabled={isProcessing}
+          onClick={() => void applyFx('remove-bg')}
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+            fxMode === 'remove-bg'
+              ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+              : 'bg-[#161B22] border-white/10 text-slate-300 hover:bg-[#1E2530]'
+          }`}
+        >
+          <VolumeX className="w-3 h-3" />
+          Remove Background
+        </button>
+
+        {fxMode !== 'original' && (
+          <button
+            type="button"
+            disabled={isProcessing}
+            onClick={() => void applyFx('original')}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-[#161B22] border-white/10 text-slate-400 hover:text-slate-200 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Original
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={handleDownloadWav}
+          className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-[#161B22] border-white/10 text-slate-300 hover:bg-[#1E2530] cursor-pointer"
+        >
+          <Download className="w-3 h-3" />
+          WAV
+        </button>
+      </div>
     </div>
   );
 };
