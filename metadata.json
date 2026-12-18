@@ -1,0 +1,6 @@
+{
+  "name": "CloneDeck Studio",
+  "description": "Studio-grade voice cloning and TTS dataset recording booth with real-time dBFS metering, automated silence trimming, RMS/peak normalization, and LJSpeech ZIP export.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
